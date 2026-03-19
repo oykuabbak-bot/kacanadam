@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>NEON RUNNER - TEK YOL</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+        
+        body {
+            margin: 0;
+            padding: 0;
+            height: 100vh;
+            background: #0a0015;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            font-family: 'Press Start 2P', system-ui;
+            touch-action: none;
+        }
+        
+        canvas {
+            border: 10px solid #00ffff;
+            border-radius: 20px;
+            box-shadow: 
+                0 0 40px #00ffff,
+                0 0 80px #ff00ff,
+                0 0 120px #00ffcc,
+                inset 0 0 60px rgba(0,255,255,0.4);
+            image-rendering: pixelated;
+            max-width: 100%;
+            max-height: 100%;
+        }
+        
+        #instructions {
+            position: absolute;
+            bottom: 25px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: #00ffff;
+            font-size: 15px;
+            text-align: center;
+            text-shadow: 0 0 15px #00ffff, 0 0 25px #ff00ff;
+            pointer-events: none;
+            opacity: 0.85;
+            letter-spacing: 1.5px;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas" width="800" height="480"></canvas>
+    <div id="instructions">
+        ← → YÖN DEĞİŞTİR &nbsp;&nbsp; SPACE / ↑ ZıPLA &nbsp;&nbsp; ↓ EĞİL / KAY
+    </div>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        
+        const WIDTH = 800;
+        const HEIGHT = 480;
+        const GROUND_Y = 370;
+        const CENTER_X = WIDTH / 2;
+        
+        let gameState = 'start';
+        let score = 0;
+        let coins = 0;
+        let lives = 3;
+        let highScore = localStorage.getItem('neonHighSingle') ? parseInt(localStorage.getItem('neonHighSingle')) : 0;
+        let speed = 6;
+        let frame = 0;
+        let lastObstacleFrame = -9999;
+        
+        let player = {
+            x: CENTER_X,
+            y: GROUND_Y,
+            vx: 0,
+            vy: 0,
+            crouching: false,       // yeni: eğilme durumu
+            crouchTimer: 0,
+            anim: 0,
+            visible: true,
+            blinkTimer: 0
+        };
+        
+        let obstacles = [];
+        let collectibles = [];
+        let particles = [];
+        
+        let roadScroll = 0;
+        let buildingScroll = 0;
+        
+        let touchStartX = 0;
+        let touchStartY = 0;
+        let touchStartTime = 0;
+        
+        function resetGame() {
+            score = 0;
+            coins = 0;
+            lives = 3;
+            speed = 6;
+            frame = 0;
+            lastObstacleFrame = -9999;
+            obstacles = [];
+            collectibles = [];
+            particles = [];
+            player.x = CENTER_X;
+            player.y = GROUND_Y;
+            player.vx = 0;
+            player.vy = 0;
+            player.crouching = false;
+            player.crouchTimer = 0;
+            player.anim = 0;
+            player.visible = true;
+            player.blinkTimer = 0;
+            roadScroll = 0;
+            buildingScroll = 0;
+            gameState = 'playing';
+        }
+        
+        function createParticles(x, y, color, count = 12) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: (Math.random() - 0.5) * 9,
+                    vy: (Math.random() - 0.5) * 9 - 5,
+                    life: 50 + Math.random() * 30,
+                    maxLife: 50 + Math.random() * 30,
+                    color: color
+                });
+            }
+        }
+        
+        function jump() {
+            if (player.y >= GROUND_Y - 2 && player.vy === 0 && !player.crouching) {
+                player.vy = -19.5;
+                createParticles(player.x, player.y + 20, '#00ffcc', 12);
+            }
+        }
+        
+        function crouch() {
+            if (!player.crouching) {
+                player.crouching = true;
+                player.crouchTimer = 60; // 1 saniye kadar eğilmiş kalabilir
+                createParticles(player.x, player.y + 10, '#ff00ff', 8);
+            }
+        }
+        
+        function moveLeft() {
+            player.vx = -8;
+        }
+        
+        function moveRight() {
+            player.vx = 8;
+        }
+        
+        function stopMove() {
+            player.vx = 0;
+        }
+        
+        function spawnObstacle() {
+            const side = Math.random() < 0.5 ? -1 : 1;
+            const offset = 100 + Math.random() * 180;
+            const type = Math.random() < 0.5 ? 'high' : 'low';
+            
+            let yPos = type === 'high' 
+                ? GROUND_Y - 30 
+                : GROUND_Y - 110 - Math.random() * 40; // turuncu engel baş hizasında
+            
+            obstacles.push({
+                x: WIDTH + 500 + Math.random() * 300,
+                offset: side * offset,
+                type: type,
+                y: yPos,
+                height: type === 'high' ? 130 : 70   // turuncu biraz daha kalın
+            });
+            
+            lastObstacleFrame = frame;
+        }
+        
+        function spawnCoin() {
+            const side = Math.random() < 0.5 ? -1 : 1;
+            const offset = 80 + Math.random() * 140;
+            const heightType = Math.random();
+            let yOffset = 0;
+            let collectY = GROUND_Y - 65;
+            
+            if (heightType < 0.45) {
+                yOffset = 0;
+                collectY = GROUND_Y - 65;
+            } else {
+                yOffset = -140 - Math.random() * 60;
+                collectY = GROUND_Y + yOffset;
+            }
+            
+            collectibles.push({
+                x: WIDTH + 450 + Math.random() * 280,
+                offset: side * offset,
+                yOffset: yOffset,
+                collectY: collectY
+            });
+        }
+        
+        function loseLife() {
+            lives--;
+            player.visible = false;
+            player.blinkTimer = 80;
+            createParticles(player.x, player.y - 20, '#ff3366', 24);
+            
+            if (lives <= 0) {
+                gameState = 'over';
+                if (score > highScore) {
+                    highScore = Math.floor(score);
+                    localStorage.setItem('neonHighSingle', highScore);
+                }
+            }
+        }
+        
+        function checkCollisions() {
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                const obs = obstacles[i];
+                const ox = obs.x + obs.offset;
+                const oy = obs.y;
+                
+                const playerInX = Math.abs(ox - player.x) < 55;
+                
+                if (playerInX) {
+                    if (obs.type === 'high') {
+                        // pembe engel: zıplamazsan çarpış
+                        if (player.y >= GROUND_Y - 30 && !player.crouching) {
+                            loseLife();
+                            obstacles.splice(i, 1);
+                            return;
+                        }
+                    } else {
+                        // turuncu engel (kafa hizasında)
+                        const playerHeadY = player.y - (player.crouching ? 25 : 68); // eğilince baş çok daha aşağıda
+                        const obstacleBottom = oy + obs.height;
+                        
+                        // kafa çarptı mı?
+                        if (playerHeadY < obstacleBottom && playerHeadY > oy - 20) {
+                            loseLife();
+                            obstacles.splice(i, 1);
+                            return;
+                        }
+                        
+                        // eğilmişken altından geçmek serbest (baş çarpmadıysa)
+                    }
+                }
+                
+                if (obs.x < -200) obstacles.splice(i, 1);
+            }
+            
+            // Yıldız toplama
+            for (let i = collectibles.length - 1; i >= 0; i--) {
+                const c = collectibles[i];
+                const cx = c.x + c.offset;
+                const cy = c.collectY;
+                
+                const playerInRange = Math.abs(cx - player.x) < 50;
+                const heightCondition = (c.yOffset === 0) || (player.y < GROUND_Y - 60);
+                
+                if (playerInRange && heightCondition) {
+                    collectibles.splice(i, 1);
+                    coins++;
+                    createParticles(cx, cy, '#ffff00', 20);
+                } else if (c.x < -200) {
+                    collectibles.splice(i, 1);
+                }
+            }
+        }
+        
+        function update() {
+            if (gameState !== 'playing') return;
+            
+            frame++;
+            roadScroll += speed;
+            buildingScroll += speed * 0.32;
+            
+            score += 0.35;
+            if (frame % 240 === 0) {
+                speed = Math.min(speed + 0.4, 12);
+            }
+            
+            player.anim += 0.3;
+            
+            player.x += player.vx;
+            player.x = Math.max(100, Math.min(WIDTH - 100, player.x));
+            
+            player.vy += 0.9;
+            player.y += player.vy;
+            
+            if (player.y > GROUND_Y) {
+                player.y = GROUND_Y;
+                player.vy = 0;
+            }
+            
+            // Eğilme süresi
+            if (player.crouching) {
+                player.crouchTimer--;
+                if (player.crouchTimer <= 0) {
+                    player.crouching = false;
+                }
+            }
+            
+            if (player.blinkTimer > 0) {
+                player.blinkTimer--;
+                player.visible = (player.blinkTimer % 10 < 5);
+                if (player.blinkTimer === 0) player.visible = true;
+            }
+            
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.vy += 0.45;
+                p.life--;
+                if (p.life <= 0) particles.splice(i, 1);
+            }
+            
+            for (let i = 0; i < obstacles.length; i++) {
+                obstacles[i].x -= speed;
+            }
+            for (let i = 0; i < collectibles.length; i++) {
+                collectibles[i].x -= speed;
+            }
+            
+            const minFramesBetweenObstacles = 180;
+            const canSpawnObstacle = (frame - lastObstacleFrame) >= minFramesBetweenObstacles;
+            
+            if (canSpawnObstacle && Math.random() < 0.012) {
+                spawnObstacle();
+            }
+            
+            if (Math.random() < 0.028) spawnCoin();
+            
+            checkCollisions();
+        }
+        
+        function drawBackground() {
+            const sky = ctx.createRadialGradient(WIDTH/2, HEIGHT/3, 120, WIDTH/2, HEIGHT/2, HEIGHT*1.2);
+            sky.addColorStop(0, '#4a0088');
+            sky.addColorStop(0.35, '#220055');
+            sky.addColorStop(1, '#000033');
+            ctx.fillStyle = sky;
+            ctx.fillRect(0, 0, WIDTH, HEIGHT);
+            
+            ctx.globalAlpha = 0.18 + Math.sin(frame * 0.045) * 0.09;
+            ctx.fillStyle = '#ff00ff44';
+            ctx.fillRect(0, 0, WIDTH, HEIGHT);
+            ctx.globalAlpha = 1;
+            
+            const roadGlow = ctx.createLinearGradient(0, GROUND_Y - 60, 0, GROUND_Y + 100);
+            roadGlow.addColorStop(0, '#00ffff00');
+            roadGlow.addColorStop(0.4, '#00ffffaa');
+            roadGlow.addColorStop(0.6, '#00ffff88');
+            roadGlow.addColorStop(1, '#00ffff00');
+            ctx.fillStyle = roadGlow;
+            ctx.fillRect(0, GROUND_Y - 60, WIDTH, 160);
+            
+            ctx.fillStyle = '#0a0a22';
+            ctx.fillRect(0, GROUND_Y, WIDTH, HEIGHT - GROUND_Y);
+            
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 10;
+            ctx.shadowBlur = 25;
+            ctx.shadowColor = '#ffffff';
+            ctx.beginPath();
+            ctx.setLineDash([60, 100]);
+            ctx.moveTo(0, GROUND_Y + 40);
+            ctx.lineTo(WIDTH, GROUND_Y + 40);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.shadowBlur = 0;
+            
+            ctx.strokeStyle = '#00ffff';
+            ctx.lineWidth = 9;
+            ctx.shadowBlur = 35;
+            ctx.shadowColor = '#00ffff';
+            ctx.beginPath();
+            ctx.moveTo(0, GROUND_Y - 5);
+            ctx.lineTo(WIDTH, GROUND_Y - 5);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(0, GROUND_Y + 105);
+            ctx.lineTo(WIDTH, GROUND_Y + 105);
+            ctx.stroke();
+            ctx.shadowBlur = 0;
+        }
+        
+        function drawPlayer() {
+            if (!player.visible) return;
+            
+            const px = player.x;
+            const py = player.y;
+            const sway = player.crouching ? 0 : Math.sin(player.anim * 3) * 9;
+            
+            ctx.save();
+            ctx.translate(px, py);
+            
+            ctx.shadowBlur = 40;
+            ctx.shadowColor = '#00ffff';
+            
+            // Legs
+            ctx.strokeStyle = '#00ffcc';
+            ctx.lineWidth = 14;
+            ctx.beginPath();
+            ctx.moveTo(-15, player.crouching ? 0 : -18);
+            ctx.lineTo(-22 + sway, player.crouching ? -10 : 22);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(15, player.crouching ? 0 : -18);
+            ctx.lineTo(22 - sway, player.crouching ? -10 : 22);
+            ctx.stroke();
+            
+            // Torso (eğilince daha kısa ve alçak)
+            ctx.fillStyle = '#00ffff';
+            const torsoY = player.crouching ? -10 : -52;
+            const torsoH = player.crouching ? 20 : 50;
+            ctx.fillRect(-22, torsoY, 44, torsoH);
+            
+            // Arms
+            ctx.strokeStyle = '#00ffff';
+            ctx.lineWidth = 12;
+            ctx.beginPath();
+            ctx.moveTo(-20, torsoY + 10);
+            ctx.lineTo(-36, torsoY + 25);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(20, torsoY + 10);
+            ctx.lineTo(36, torsoY + 25);
+            ctx.stroke();
+            
+            // Head (eğilince çok daha aşağıda)
+            ctx.fillStyle = '#ffddaa';
+            ctx.beginPath();
+            ctx.arc(0, player.crouching ? -22 : -68, 20, 0, Math.PI * 2);
+            ctx.fill();
+            
+            // Visor
+            ctx.shadowBlur = 45;
+            ctx.shadowColor = '#00ffff';
+            ctx.fillStyle = '#00ffff';
+            ctx.fillRect(-15, player.crouching ? -30 : -78, 30, 12);
+            
+            ctx.restore();
+        }
+        
+        function drawParticles() {
+            for (let p of particles) {
+                const alpha = p.life / p.maxLife;
+                ctx.globalAlpha = alpha * alpha * 0.9;
+                ctx.fillStyle = p.color;
+                ctx.shadowBlur = 18;
+                ctx.shadowColor = p.color;
+                
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, 5 + alpha * 6, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+            ctx.shadowBlur = 0;
+        }
+        
+        function drawObstacles() {
+            ctx.shadowBlur = 35;
+            for (let obs of obstacles) {
+                const ox = obs.x + obs.offset;
+                const oy = obs.y;
+                
+                if (obs.type === 'high') {
+                    ctx.shadowColor = '#ff0088';
+                    ctx.fillStyle = '#ff0088';
+                    ctx.fillRect(ox - 38, GROUND_Y - 130, 76, 130);
+                    ctx.fillRect(ox - 50, GROUND_Y - 148, 100, 20);
+                } else {
+                    // turuncu - kafa hizasında
+                    ctx.shadowColor = '#ff8800';
+                    ctx.fillStyle = '#ff8800';
+                    ctx.fillRect(ox - 55, oy - 35, 110, 80);
+                    ctx.fillRect(ox - 65, oy - 45, 130, 20);
+                }
+            }
+            ctx.shadowBlur = 0;
+        }
+        
+        function drawCoins() {
+            ctx.shadowBlur = 40;
+            ctx.shadowColor = '#ffff00';
+            for (let c of collectibles) {
+                const cx = c.x + c.offset;
+                const cy = c.collectY;
+                const pulse = Math.sin(frame * 0.18 + cx * 0.03) * 5 + 20;
+                
+                ctx.fillStyle = '#ffff00';
+                ctx.beginPath();
+                ctx.arc(cx, cy, pulse, 0, Math.PI * 2);
+                ctx.fill();
+                
+                ctx.fillStyle = '#aa8800';
+                ctx.font = 'bold 34px Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('★', cx, cy + 4);
+            }
+            ctx.shadowBlur = 0;
+        }
+        
+        function drawUI() {
+            ctx.shadowBlur = 20;
+            ctx.shadowColor = '#ffffff';
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 38px Press Start 2P';
+            ctx.textAlign = 'left';
+            ctx.fillText(Math.floor(score).toString().padStart(6, '0'), 40, 75);
+            
+            ctx.textAlign = 'right';
+            ctx.fillStyle = '#ffff00';
+            ctx.shadowColor = '#ffff00';
+            ctx.fillText('★ ' + coins, WIDTH - 40, 75);
+            
+            ctx.fillStyle = '#ff3366';
+            ctx.shadowColor = '#ff3366';
+            ctx.shadowBlur = 25;
+            ctx.font = 'bold 34px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('♥'.repeat(lives), WIDTH / 2, 75);
+            
+            ctx.shadowBlur = 0;
+        }
+        
+        function drawStartScreen() {
+            ctx.fillStyle = 'rgba(10,5,30,0.9)';
+            ctx.fillRect(0, 0, WIDTH, HEIGHT);
+            
+            ctx.shadowBlur = 70;
+            ctx.shadowColor = '#00ffff';
+            ctx.fillStyle = '#00ffff';
+            ctx.font = 'bold 82px Press Start 2P';
+            ctx.textAlign = 'center';
+            ctx.fillText('NEON', WIDTH / 2, 160);
+            ctx.fillText('RUN', WIDTH / 2, 245);
+            
+            ctx.shadowBlur = 35;
+            ctx.fillStyle = '#ff00ff';
+            ctx.font = 'bold 30px Press Start 2P';
+            ctx.fillText('TEK YOL', WIDTH / 2, 310);
+            
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '24px Press Start 2P';
+            ctx.fillText('BAŞLA → DOKUN veya SPACE', WIDTH / 2, 380);
+        }
+        
+        function drawGameOverScreen() {
+            ctx.fillStyle = 'rgba(40,0,30,0.95)';
+            ctx.fillRect(0, 0, WIDTH, HEIGHT);
+            
+            ctx.shadowBlur = 60;
+            ctx.shadowColor = '#ff0088';
+            ctx.fillStyle = '#ff0088';
+            ctx.font = 'bold 68px Press Start 2P';
+            ctx.textAlign = 'center';
+            ctx.fillText('GAME OVER', WIDTH / 2, 150);
+            
+            ctx.shadowBlur = 25;
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 30px Press Start 2P';
+            ctx.fillText('SKOR: ' + Math.floor(score), WIDTH / 2, 235);
+            ctx.fillText('★ ' + coins, WIDTH / 2, 280);
+            
+            ctx.fillStyle = '#ffff00';
+            ctx.fillText('EN İYİ: ' + highScore, WIDTH / 2, 330);
+            
+            ctx.fillStyle = '#00ffff';
+            ctx.font = '24px Press Start 2P';
+            ctx.fillText('YENİDEN → DOKUN veya SPACE', WIDTH / 2, 400);
+        }
+        
+        function draw() {
+            ctx.clearRect(0, 0, WIDTH, HEIGHT);
+            drawBackground();
+            drawParticles();
+            
+            if (gameState === 'playing') {
+                drawObstacles();
+                drawCoins();
+                drawPlayer();
+                drawUI();
+            } else if (gameState === 'start') {
+                drawStartScreen();
+            } else if (gameState === 'over') {
+                drawObstacles();
+                drawCoins();
+                drawPlayer();
+                drawGameOverScreen();
+            }
+        }
+        
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+        
+        function handleTapOrClick() {
+            if (gameState === 'start' || gameState === 'over') {
+                resetGame();
+            }
+        }
+        
+        canvas.addEventListener('click', handleTapOrClick);
+        
+        canvas.addEventListener('touchstart', e => {
+            e.preventDefault();
+            if (gameState !== 'playing') {
+                handleTapOrClick();
+                return;
+            }
+            const touch = e.touches[0];
+            const rect = canvas.getBoundingClientRect();
+            touchStartX = touch.clientX - rect.left;
+            touchStartY = touch.clientY - rect.top;
+            touchStartTime = Date.now();
+        });
+        
+        canvas.addEventListener('touchmove', e => {
+            e.preventDefault();
+            if (gameState !== 'playing') return;
+            
+            const touch = e.touches[0];
+            const rect = canvas.getBoundingClientRect();
+            const currentX = touch.clientX - rect.left;
+            
+            if (currentX < touchStartX - 30) {
+                moveLeft();
+            } else if (currentX > touchStartX + 30) {
+                moveRight();
+            }
+        });
+        
+        canvas.addEventListener('touchend', e => {
+            e.preventDefault();
+            if (gameState !== 'playing') return;
+            
+            stopMove();
+            
+            const touch = e.changedTouches[0];
+            const rect = canvas.getBoundingClientRect();
+            const endX = touch.clientX - rect.left;
+            const endY = touch.clientY - rect.top;
+            
+            const dx = endX - touchStartX;
+            const dy = endY - touchStartY;
+            const duration = Date.now() - touchStartTime;
+            
+            if (duration < 220 && Math.abs(dx) < 50 && Math.abs(dy) < 50) {
+                jump();
+            } else if (dy > 60 && Math.abs(dx) < 60) {
+                crouch();
+            }
+        });
+        
+        window.addEventListener('keydown', e => {
+            if (gameState === 'playing') {
+                if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') moveLeft();
+                if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') moveRight();
+                if (e.code === 'Space' || e.key === ' ') {
+                    e.preventDefault();
+                    jump();
+                }
+                if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    jump();
+                }
+                if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+                    e.preventDefault();
+                    crouch();
+                }
+            } else if ((gameState === 'start' || gameState === 'over') && 
+                       (e.code === 'Space' || e.key === ' ' || e.key === 'Enter')) {
+                resetGame();
+            }
+        });
+        
+        window.addEventListener('keyup', e => {
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' ||
+                e.key === 'a' || e.key === 'A' || e.key === 'd' || e.key === 'D') {
+                stopMove();
+            }
+        });
+        
+        gameLoop();
+    </script>
+</body>
+</html>
